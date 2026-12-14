@@ -54,6 +54,22 @@ export function App() {
 
   const expandedHeightRef = useRef<number>(FULL_HEIGHT);
   const lastRectRef = useRef<{ x: number; y: number; width: number; height: number } | null>(null);
+  const suppressEdgeSnapUntilRef = useRef<number>(0);
+  const capsuleModeRef = useRef<boolean>(settings.capsuleMode);
+  const dockSideRef = useRef<"left" | "right">(settings.dockSide);
+  const collapsedRef = useRef<boolean>(settings.collapsed);
+
+  useEffect(() => {
+    capsuleModeRef.current = settings.capsuleMode;
+  }, [settings.capsuleMode]);
+
+  useEffect(() => {
+    dockSideRef.current = settings.dockSide;
+  }, [settings.dockSide]);
+
+  useEffect(() => {
+    collapsedRef.current = settings.collapsed;
+  }, [settings.collapsed]);
 
   // 启动时确保退出上次遗留的胶囊状态，恢复正常窗口
   useEffect(() => {
@@ -126,44 +142,83 @@ export function App() {
     }
   }, [settings.collapsed, settings.capsuleMode]);
 
-  // 手动进入贴边胶囊模式
-  const enterCapsuleMode = useCallback(async () => {
-    if (window.stickyShell) {
-      window.stickyShell.enterCapsule();
-      return;
-    }
-
-    if (isTauriRuntime()) {
-      try {
-        const { getCurrentWindow, currentMonitor, LogicalSize, PhysicalPosition } = await import(
-          "@tauri-apps/api/window"
-        );
-        const win = getCurrentWindow();
-        const factor = await win.scaleFactor();
-        const pos = await win.outerPosition();
-        const size = await win.outerSize();
-        const monitor = await currentMonitor();
-        const screenW = monitor?.size.width ?? 1920;
-        const side: "left" | "right" = pos.x + size.width / 2 < screenW / 2 ? "left" : "right";
-
-        lastRectRef.current = {
-          x: pos.x,
-          y: pos.y,
-          width: Math.round(size.width / factor),
-          height: Math.round(size.height / factor),
-        };
-
-        await win.setSize(new LogicalSize(CAPSULE_WIDTH, CAPSULE_HEIGHT));
-        const targetX = side === "left" ? 0 : Math.max(0, screenW - Math.round(CAPSULE_WIDTH * factor));
-        await win.setPosition(new PhysicalPosition(targetX, pos.y));
-        updateSettings({ capsuleMode: true, dockSide: side });
-      } catch {
-        updateSettings({ capsuleMode: true });
+  // 手动或贴边进入胶囊模式
+  const enterCapsuleMode = useCallback(
+    async (explicitSide?: "left" | "right") => {
+      if (window.stickyShell) {
+        window.stickyShell.enterCapsule();
+        return;
       }
-    } else {
+
+      if (isTauriRuntime()) {
+        try {
+          const {
+            getCurrentWindow,
+            currentMonitor,
+            primaryMonitor,
+            LogicalSize,
+            PhysicalPosition,
+          } = await import("@tauri-apps/api/window");
+          const win = getCurrentWindow();
+          const factor = await win.scaleFactor();
+          const pos = await win.outerPosition();
+          const size = await win.outerSize();
+          const monitor = (await currentMonitor()) ?? (await primaryMonitor());
+
+          const workPos = monitor?.workArea.position ?? monitor?.position ?? { x: 0, y: 0 };
+          const workSize = monitor?.workArea.size ?? monitor?.size ?? { width: 1920, height: 1080 };
+          const logicalW = Math.max(280, Math.round(size.width / factor));
+          const logicalH = Math.max(COLLAPSED_HEIGHT, Math.round(size.height / factor));
+
+          if (!collapsedRef.current && logicalH > 60) {
+            expandedHeightRef.current = logicalH;
+          }
+
+          if (!capsuleModeRef.current) {
+            lastRectRef.current = {
+              x: pos.x,
+              y: pos.y,
+              width: logicalW,
+              height: collapsedRef.current ? expandedHeightRef.current : logicalH,
+            };
+          }
+
+          const centerX = pos.x + size.width / 2;
+          const midX = workPos.x + workSize.width / 2;
+          const side: "left" | "right" = explicitSide ?? (centerX < midX ? "left" : "right");
+
+          const capsulePhysW = Math.round(CAPSULE_WIDTH * factor);
+          const capsulePhysH = Math.round(CAPSULE_HEIGHT * factor);
+          const targetX =
+            side === "left"
+              ? workPos.x
+              : Math.max(workPos.x, workPos.x + workSize.width - capsulePhysW);
+          const minY = workPos.y;
+          const maxY = Math.max(minY, workPos.y + workSize.height - capsulePhysH);
+          const targetY = Math.max(minY, Math.min(pos.y, maxY));
+
+          suppressEdgeSnapUntilRef.current = Date.now() + 700;
+          capsuleModeRef.current = true;
+          dockSideRef.current = side;
+          updateSettings({ capsuleMode: true, dockSide: side });
+
+          try {
+            await win.setSkipTaskbar(true);
+          } catch {
+            // ignore
+          }
+          await win.setSize(new LogicalSize(CAPSULE_WIDTH, CAPSULE_HEIGHT));
+          await win.setPosition(new PhysicalPosition(targetX, targetY));
+          return;
+        } catch {
+          updateSettings({ capsuleMode: true });
+          return;
+        }
+      }
       updateSettings({ capsuleMode: true });
-    }
-  }, [updateSettings]);
+    },
+    [updateSettings]
+  );
 
   // 点击胶囊恢复展开
   const exitCapsuleMode = useCallback(async () => {
@@ -175,30 +230,120 @@ export function App() {
     const saved = lastRectRef.current;
     if (isTauriRuntime()) {
       try {
-        const { getCurrentWindow, currentMonitor, LogicalSize, PhysicalPosition } = await import(
-          "@tauri-apps/api/window"
-        );
+        const {
+          getCurrentWindow,
+          currentMonitor,
+          primaryMonitor,
+          LogicalSize,
+          PhysicalPosition,
+        } = await import("@tauri-apps/api/window");
         const win = getCurrentWindow();
         const factor = await win.scaleFactor();
         const pos = await win.outerPosition();
-        const monitor = await currentMonitor();
-        const screenW = monitor?.size.width ?? 1920;
-        const restoreW = saved?.width ?? FULL_WIDTH;
-        const restoreH = settings.collapsed ? COLLAPSED_HEIGHT : saved?.height ?? FULL_HEIGHT;
+        const monitor = (await currentMonitor()) ?? (await primaryMonitor());
 
-        await win.setSize(new LogicalSize(restoreW, restoreH));
-        const restoreX =
+        const workPos = monitor?.workArea.position ?? monitor?.position ?? { x: 0, y: 0 };
+        const workSize = monitor?.workArea.size ?? monitor?.size ?? { width: 1920, height: 1080 };
+        const restoreW = saved?.width ?? FULL_WIDTH;
+        const restoreH = collapsedRef.current
+          ? COLLAPSED_HEIGHT
+          : saved?.height ?? expandedHeightRef.current ?? FULL_HEIGHT;
+
+        const restorePhysW = Math.round(restoreW * factor);
+        const restorePhysH = Math.round(restoreH * factor);
+        const edgeGapPhys = Math.round(18 * factor);
+        const edgeThresholdPhys = Math.round(14 * factor);
+
+        let restoreX =
           saved?.x ??
-          (settings.dockSide === "left"
-            ? 12
-            : Math.max(0, screenW - Math.round(restoreW * factor) - 12));
-        await win.setPosition(new PhysicalPosition(restoreX, saved?.y ?? pos.y));
+          (dockSideRef.current === "left"
+            ? workPos.x + edgeGapPhys
+            : Math.max(workPos.x, workPos.x + workSize.width - restorePhysW - edgeGapPhys));
+
+        if (dockSideRef.current === "left" && restoreX <= workPos.x + edgeThresholdPhys) {
+          restoreX = workPos.x + edgeGapPhys;
+        } else if (
+          dockSideRef.current === "right" &&
+          restoreX + restorePhysW >= workPos.x + workSize.width - edgeThresholdPhys
+        ) {
+          restoreX = Math.max(workPos.x, workPos.x + workSize.width - restorePhysW - edgeGapPhys);
+        }
+
+        const minY = workPos.y;
+        const maxY = Math.max(minY, workPos.y + workSize.height - restorePhysH);
+        const restoreY = Math.max(minY, Math.min(saved?.y ?? pos.y, maxY));
+
+        suppressEdgeSnapUntilRef.current = Date.now() + 800;
+        capsuleModeRef.current = false;
+        updateSettings({ capsuleMode: false });
+
+        try {
+          await win.setSkipTaskbar(false);
+        } catch {
+          // ignore
+        }
+        await win.setSize(new LogicalSize(restoreW, restoreH));
+        await win.setPosition(new PhysicalPosition(restoreX, restoreY));
+        return;
       } catch {
         // ignore
       }
     }
     updateSettings({ capsuleMode: false });
-  }, [settings.collapsed, settings.dockSide, updateSettings]);
+  }, [updateSettings]);
+
+  // Tauri 窗口移动时检测靠近屏幕左右边缘自动折叠成胶囊
+  useEffect(() => {
+    if (!isTauriRuntime() || window.stickyShell) return;
+    let unlisten: (() => void) | undefined;
+    let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+    let cancelled = false;
+
+    (async () => {
+      try {
+        const { getCurrentWindow, currentMonitor, primaryMonitor } = await import(
+          "@tauri-apps/api/window"
+        );
+        const win = getCurrentWindow();
+        unlisten = await win.onMoved(async ({ payload: pos }) => {
+          if (cancelled) return;
+          if (capsuleModeRef.current) return;
+          if (Date.now() < suppressEdgeSnapUntilRef.current) return;
+
+          if (debounceTimer) clearTimeout(debounceTimer);
+          debounceTimer = setTimeout(async () => {
+            if (cancelled || capsuleModeRef.current) return;
+            if (Date.now() < suppressEdgeSnapUntilRef.current) return;
+
+            try {
+              const factor = await win.scaleFactor();
+              const size = await win.outerSize();
+              const monitor = (await currentMonitor()) ?? (await primaryMonitor());
+              const workPos = monitor?.workArea.position ?? monitor?.position ?? { x: 0, y: 0 };
+              const workSize = monitor?.workArea.size ?? monitor?.size ?? { width: 1920, height: 1080 };
+              const thresholdPhys = Math.round(14 * factor);
+
+              if (pos.x <= workPos.x + thresholdPhys) {
+                void enterCapsuleMode("left");
+              } else if (pos.x + size.width >= workPos.x + workSize.width - thresholdPhys) {
+                void enterCapsuleMode("right");
+              }
+            } catch {
+              // ignore
+            }
+          }, 180);
+        });
+      } catch {
+        // ignore
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (debounceTimer) clearTimeout(debounceTimer);
+      if (unlisten) unlisten();
+    };
+  }, [enterCapsuleMode]);
 
   // 初始化读取开机自启状态
   useEffect(() => {
