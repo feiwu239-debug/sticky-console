@@ -1,2 +1,67 @@
-# sticky-console-
-A compact, frameless translucent desktop sticky-note console for Windows 10/11 featuring Today/Short-term/Long-term cycle sync, 4-level priorities, edge-docking capsule mode, custom themes, and portable execution.
+# Sticky Console
+
+[English](README.en.md) | **简体中文**
+
+面向 Windows 10/11 的紧凑型桌面便签控制台（单卡多 Tab），具备**无边框透明磨砂、三周期任务联动（当日 / 短期 / 长期）、四级优先级、贴边自动收起胶囊、背景换色**等特性。
+
+## 核心功能
+
+- **无边框透明桌面卡片**：默认 `340×480`，支持按住顶部栏拖拽移动、置顶图钉、透明度调节（`60% ~ 100%`）、向上折叠（`34px`）与内嵌关闭按钮。
+- **贴边自动收起胶囊**：
+  - 拖动窗口靠近屏幕左/右边缘时自动吸附并折叠为 `52×148` 竖向胶囊，同时隐藏任务栏图标（仅在系统托盘保留）。
+  - 点击顶部栏 **最小化（`—`）** 按钮也可立即贴边隐藏成胶囊；点击胶囊即可恢复展开。
+- **三周期 Tab 与跨周期联动**（支持 `Alt+1` / `Alt+2` / `Alt+3` 快速切换）：
+  - **当日**：汇总当日任务与推入今日执行的短期/长期任务；支持**昨日未完成一键顺延至今日**。
+  - **短期**：支持设置截止日期并动态计算倒计时（`今日截止`、`剩 X 天`、`逾期 X 天`），悬停可点击 `↑ 今日` 同步映射至当日列表，支持开启“到期自动入今日”。
+  - **长期**：支持拆分多条子步骤、自动计算完成比与进度条，子步骤同样支持勾选与推入今日。
+- **四级优先级与快捷录入**：
+  - 输入框开头输入 `!`、`!!`、`!!!` 回车自动识别为 **低（蓝）/ 中（黄）/ 高（红）** 优先级并剥离感叹号。
+  - 未完成任务按优先级降序自动排序，已完成任务自动沉底折叠；点击任务左侧圆点可循环切换优先级，双击标题可原地编辑。
+- **分组与自定义背景色**：支持新建/切换多个工作台分组，每个分组可独立选择 10 种预设磨砂配色或自定义颜色。
+- **系统托盘与全局热键**：支持 `Alt + Space` 全局显示/隐藏，托盘左键单击显隐切换。
+
+---
+
+## 目录结构
+
+```text
+sticky-console/
+├── src/                        # React + TypeScript + Tailwind 前端源码
+│   ├── components/
+│   │   ├── HeaderBar.tsx       # 顶部控制栏（分组、置顶、换色、设置、折叠、贴边胶囊、关闭）
+│   │   ├── CycleTabs.tsx       # 三周期切换栏 [当日 / 短期 / 长期]
+│   │   ├── QuickInput.tsx      # 快捷录入框（! / !! / !!! 优先级解析与日期选择）
+│   │   ├── TaskList.tsx        # 任务列表（自动排序、顺延横幅、已完成折叠区）
+│   │   └── TaskItemRow.tsx     # 单条任务行（倒计时胶囊、长期子步骤与进度条）
+│   ├── store/useTaskStore.ts   # 状态管理与双端存储适配（SQLite / localStorage）
+│   └── types/task.ts           # 数据结构与桥接类型定义
+├── src-tauri/                  # Tauri v2 + Rust + SQLite 后端源码与图标
+├── portable/                   # 本地绿色桌面版运行外壳（无边框 Electron 运行时）
+├── release/                    # 已生成的绿色分享包（StickyConsole-Portable.zip）
+├── 启动便签控制台.bat           # 本地一键绿色启动入口
+└── DEVELOPMENT_PLAN.md         # 项目开发设计文档
+```
+
+---
+
+## 快速使用
+
+### 1. 本地绿色版（免编译直接运行）
+直接双击项目根目录的 `启动便签控制台.bat` 即可启动桌面便签控制台（数据保存在 `portable/profile-data/`）。
+
+### 2. 绿色分享版
+`release/StickyConsole-Portable.zip` 为不含个人数据与开发依赖的独立绿色分享包，发送给其他 Windows 10/11 用户后，解压并双击其中的 `启动便签控制台.bat` 即可直接运行，无需安装任何运行环境。
+
+### 3. 开发预览与前端构建
+```powershell
+npm install
+npm run dev     # 启动前端开发服务器 (http://localhost:1420)
+npm run build   # 编译生产产物至 dist/
+```
+
+### 4. 编译 Tauri 原生安装包（可选）
+如需编译几 MB 级别的 Tauri 原生 `.msi` / `.exe` 安装包，请先在本机安装 **Visual Studio C++ Build Tools** 与 **Rust (`rustup`)**，再执行：
+```powershell
+npm run tauri build
+```
+构建产物将输出至 `src-tauri/target/release/bundle/`。

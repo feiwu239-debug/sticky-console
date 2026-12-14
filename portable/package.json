@@ -1,0 +1,9 @@
+{
+  "name": "sticky-console-portable",
+  "version": "0.1.0",
+  "private": true,
+  "main": "electron-main.cjs",
+  "dependencies": {
+    "electron": "^33.2.1"
+  }
+}
