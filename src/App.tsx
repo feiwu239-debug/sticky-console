@@ -55,6 +55,7 @@ export function App() {
   const expandedHeightRef = useRef<number>(FULL_HEIGHT);
   const lastRectRef = useRef<{ x: number; y: number; width: number; height: number } | null>(null);
   const suppressEdgeSnapUntilRef = useRef<number>(0);
+  const isTransitioningRef = useRef<boolean>(false);
   const capsuleModeRef = useRef<boolean>(settings.capsuleMode);
   const dockSideRef = useRef<"left" | "right">(settings.dockSide);
   const collapsedRef = useRef<boolean>(settings.collapsed);
@@ -151,6 +152,8 @@ export function App() {
       }
 
       if (isTauriRuntime()) {
+        if (isTransitioningRef.current || capsuleModeRef.current) return;
+        isTransitioningRef.current = true;
         try {
           const {
             getCurrentWindow,
@@ -174,14 +177,12 @@ export function App() {
             expandedHeightRef.current = logicalH;
           }
 
-          if (!capsuleModeRef.current) {
-            lastRectRef.current = {
-              x: pos.x,
-              y: pos.y,
-              width: logicalW,
-              height: collapsedRef.current ? expandedHeightRef.current : logicalH,
-            };
-          }
+          lastRectRef.current = {
+            x: pos.x,
+            y: pos.y,
+            width: logicalW,
+            height: collapsedRef.current ? expandedHeightRef.current : logicalH,
+          };
 
           const centerX = pos.x + size.width / 2;
           const midX = workPos.x + workSize.width / 2;
@@ -197,7 +198,7 @@ export function App() {
           const maxY = Math.max(minY, workPos.y + workSize.height - capsulePhysH);
           const targetY = Math.max(minY, Math.min(pos.y, maxY));
 
-          suppressEdgeSnapUntilRef.current = Date.now() + 700;
+          suppressEdgeSnapUntilRef.current = Date.now() + 900;
           capsuleModeRef.current = true;
           dockSideRef.current = side;
           updateSettings({ capsuleMode: true, dockSide: side });
@@ -207,12 +208,15 @@ export function App() {
           } catch {
             // ignore
           }
-          await win.setSize(new LogicalSize(CAPSULE_WIDTH, CAPSULE_HEIGHT));
           await win.setPosition(new PhysicalPosition(targetX, targetY));
+          await win.setSize(new LogicalSize(CAPSULE_WIDTH, CAPSULE_HEIGHT));
           return;
         } catch {
-          updateSettings({ capsuleMode: true });
+          capsuleModeRef.current = false;
+          updateSettings({ capsuleMode: false });
           return;
+        } finally {
+          isTransitioningRef.current = false;
         }
       }
       updateSettings({ capsuleMode: true });
@@ -229,6 +233,8 @@ export function App() {
 
     const saved = lastRectRef.current;
     if (isTauriRuntime()) {
+      if (isTransitioningRef.current || !capsuleModeRef.current) return;
+      isTransitioningRef.current = true;
       try {
         const {
           getCurrentWindow,
@@ -251,8 +257,8 @@ export function App() {
 
         const restorePhysW = Math.round(restoreW * factor);
         const restorePhysH = Math.round(restoreH * factor);
-        const edgeGapPhys = Math.round(18 * factor);
-        const edgeThresholdPhys = Math.round(14 * factor);
+        const edgeGapPhys = Math.round(24 * factor);
+        const edgeThresholdPhys = Math.round(16 * factor);
 
         let restoreX =
           saved?.x ??
@@ -273,7 +279,7 @@ export function App() {
         const maxY = Math.max(minY, workPos.y + workSize.height - restorePhysH);
         const restoreY = Math.max(minY, Math.min(saved?.y ?? pos.y, maxY));
 
-        suppressEdgeSnapUntilRef.current = Date.now() + 800;
+        suppressEdgeSnapUntilRef.current = Date.now() + 900;
         capsuleModeRef.current = false;
         updateSettings({ capsuleMode: false });
 
@@ -282,21 +288,23 @@ export function App() {
         } catch {
           // ignore
         }
-        await win.setSize(new LogicalSize(restoreW, restoreH));
         await win.setPosition(new PhysicalPosition(restoreX, restoreY));
+        await win.setSize(new LogicalSize(restoreW, restoreH));
         return;
       } catch {
         // ignore
+      } finally {
+        isTransitioningRef.current = false;
       }
     }
     updateSettings({ capsuleMode: false });
   }, [updateSettings]);
 
-  // Tauri 窗口移动时检测靠近屏幕左右边缘自动折叠成胶囊
+  // Tauri 窗口移动停止/释放后检测靠近屏幕左右边缘自动折叠成胶囊
   useEffect(() => {
     if (!isTauriRuntime() || window.stickyShell) return;
     let unlisten: (() => void) | undefined;
-    let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+    let settleTimer: ReturnType<typeof setTimeout> | undefined;
     let cancelled = false;
 
     (async () => {
@@ -307,31 +315,33 @@ export function App() {
         const win = getCurrentWindow();
         unlisten = await win.onMoved(async ({ payload: pos }) => {
           if (cancelled) return;
-          if (capsuleModeRef.current) return;
+          if (capsuleModeRef.current || isTransitioningRef.current) return;
           if (Date.now() < suppressEdgeSnapUntilRef.current) return;
 
-          if (debounceTimer) clearTimeout(debounceTimer);
-          debounceTimer = setTimeout(async () => {
-            if (cancelled || capsuleModeRef.current) return;
+          if (settleTimer) clearTimeout(settleTimer);
+          settleTimer = setTimeout(async () => {
+            if (cancelled || capsuleModeRef.current || isTransitioningRef.current) return;
             if (Date.now() < suppressEdgeSnapUntilRef.current) return;
 
             try {
+              const latestPos = await win.outerPosition();
               const factor = await win.scaleFactor();
               const size = await win.outerSize();
               const monitor = (await currentMonitor()) ?? (await primaryMonitor());
               const workPos = monitor?.workArea.position ?? monitor?.position ?? { x: 0, y: 0 };
               const workSize = monitor?.workArea.size ?? monitor?.size ?? { width: 1920, height: 1080 };
               const thresholdPhys = Math.round(14 * factor);
+              const checkX = latestPos?.x ?? pos.x;
 
-              if (pos.x <= workPos.x + thresholdPhys) {
+              if (checkX <= workPos.x + thresholdPhys) {
                 void enterCapsuleMode("left");
-              } else if (pos.x + size.width >= workPos.x + workSize.width - thresholdPhys) {
+              } else if (checkX + size.width >= workPos.x + workSize.width - thresholdPhys) {
                 void enterCapsuleMode("right");
               }
             } catch {
               // ignore
             }
-          }, 180);
+          }, 420);
         });
       } catch {
         // ignore
@@ -340,7 +350,7 @@ export function App() {
 
     return () => {
       cancelled = true;
-      if (debounceTimer) clearTimeout(debounceTimer);
+      if (settleTimer) clearTimeout(settleTimer);
       if (unlisten) unlisten();
     };
   }, [enterCapsuleMode]);
@@ -442,14 +452,17 @@ export function App() {
 
   // 贴边胶囊模式视图
   if (settings.capsuleMode) {
+    const capsuleBgStyle: React.CSSProperties = {
+      backgroundColor: hexToRgba(bgHex, Math.min(0.88, Math.max(0.75, settings.opacity))),
+    };
     return (
-      <div className="h-full w-full p-0 flex items-start justify-start">
+      <div className="h-[148px] w-[52px] overflow-hidden bg-transparent p-0 flex items-center justify-center">
         <button
           type="button"
           onClick={() => void exitCapsuleMode()}
-          style={cardBgStyle}
+          style={capsuleBgStyle}
           title="点击展开便签控制台"
-          className={`flex h-full w-full flex-col items-center justify-between border border-slate-300/70 py-3 backdrop-blur-xl transition-all hover:brightness-110 dark:border-white/15 shadow-lg ${
+          className={`flex h-full w-full flex-col items-center justify-between border border-slate-300/70 py-3 transition-colors hover:brightness-110 dark:border-white/15 ${
             settings.dockSide === "left" ? "rounded-r-2xl border-l-0" : "rounded-l-2xl border-r-0"
           }`}
         >

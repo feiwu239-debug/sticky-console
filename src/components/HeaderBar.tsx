@@ -104,7 +104,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   return (
     <header
       data-tauri-drag-region
-      className="app-drag-region relative z-30 flex h-8 shrink-0 items-center justify-between px-2.5 border-b border-slate-200/70 dark:border-white/10 cursor-grab active:cursor-grabbing"
+      className="relative z-30 flex h-8 shrink-0 items-center justify-between px-2.5 border-b border-slate-200/70 dark:border-white/10 cursor-grab active:cursor-grabbing"
     >
       {/* 左侧：分组切换 */}
       <div
