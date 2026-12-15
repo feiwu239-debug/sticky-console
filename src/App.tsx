@@ -121,12 +121,17 @@ export function App() {
 
     if (isTauriRuntime()) {
       (async () => {
+        if (isTransitioningRef.current) return;
         try {
           const { getCurrentWindow, LogicalSize } = await import("@tauri-apps/api/window");
           const win = getCurrentWindow();
           const factor = await win.scaleFactor();
           const physSize = await win.innerSize();
-          const logicalW = Math.round(physSize.width / factor);
+          const currentLogicalW = Math.round(physSize.width / factor);
+          const logicalW =
+            currentLogicalW <= CAPSULE_WIDTH + 8
+              ? lastRectRef.current?.width ?? FULL_WIDTH
+              : currentLogicalW;
           const logicalH = Math.round(physSize.height / factor);
           if (settings.collapsed) {
             if (logicalH > 60) {
@@ -177,12 +182,14 @@ export function App() {
             expandedHeightRef.current = logicalH;
           }
 
-          lastRectRef.current = {
-            x: pos.x,
-            y: pos.y,
-            width: logicalW,
-            height: collapsedRef.current ? expandedHeightRef.current : logicalH,
-          };
+          if (logicalW >= 280) {
+            lastRectRef.current = {
+              x: pos.x,
+              y: pos.y,
+              width: logicalW,
+              height: collapsedRef.current ? expandedHeightRef.current : logicalH,
+            };
+          }
 
           const centerX = pos.x + size.width / 2;
           const midX = workPos.x + workSize.width / 2;
@@ -198,7 +205,7 @@ export function App() {
           const maxY = Math.max(minY, workPos.y + workSize.height - capsulePhysH);
           const targetY = Math.max(minY, Math.min(pos.y, maxY));
 
-          suppressEdgeSnapUntilRef.current = Date.now() + 900;
+          suppressEdgeSnapUntilRef.current = Date.now() + 1500;
           capsuleModeRef.current = true;
           dockSideRef.current = side;
           updateSettings({ capsuleMode: true, dockSide: side });
@@ -208,8 +215,8 @@ export function App() {
           } catch {
             // ignore
           }
-          await win.setPosition(new PhysicalPosition(targetX, targetY));
           await win.setSize(new LogicalSize(CAPSULE_WIDTH, CAPSULE_HEIGHT));
+          await win.setPosition(new PhysicalPosition(targetX, targetY));
           return;
         } catch {
           capsuleModeRef.current = false;
@@ -250,10 +257,10 @@ export function App() {
 
         const workPos = monitor?.workArea.position ?? monitor?.position ?? { x: 0, y: 0 };
         const workSize = monitor?.workArea.size ?? monitor?.size ?? { width: 1920, height: 1080 };
-        const restoreW = saved?.width ?? FULL_WIDTH;
+        const restoreW = Math.max(280, saved?.width ?? FULL_WIDTH);
         const restoreH = collapsedRef.current
           ? COLLAPSED_HEIGHT
-          : saved?.height ?? expandedHeightRef.current ?? FULL_HEIGHT;
+          : Math.max(320, saved?.height ?? expandedHeightRef.current ?? FULL_HEIGHT);
 
         const restorePhysW = Math.round(restoreW * factor);
         const restorePhysH = Math.round(restoreH * factor);
@@ -279,7 +286,7 @@ export function App() {
         const maxY = Math.max(minY, workPos.y + workSize.height - restorePhysH);
         const restoreY = Math.max(minY, Math.min(saved?.y ?? pos.y, maxY));
 
-        suppressEdgeSnapUntilRef.current = Date.now() + 900;
+        suppressEdgeSnapUntilRef.current = Date.now() + 1500;
         capsuleModeRef.current = false;
         updateSettings({ capsuleMode: false });
 
@@ -288,6 +295,7 @@ export function App() {
         } catch {
           // ignore
         }
+        await win.setSize(new LogicalSize(restoreW, restoreH));
         await win.setPosition(new PhysicalPosition(restoreX, restoreY));
         await win.setSize(new LogicalSize(restoreW, restoreH));
         return;
@@ -325,6 +333,9 @@ export function App() {
 
             try {
               const latestPos = await win.outerPosition();
+              if (cancelled || capsuleModeRef.current || isTransitioningRef.current) return;
+              if (Date.now() < suppressEdgeSnapUntilRef.current) return;
+
               const factor = await win.scaleFactor();
               const size = await win.outerSize();
               const monitor = (await currentMonitor()) ?? (await primaryMonitor());
